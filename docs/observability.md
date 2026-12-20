@@ -183,10 +183,34 @@ The `reason` of `trace decision` is one sentence naming the switch or the blocki
 
 Latency values (`rtt_mean`, `rtt_std`, `latency`, `latency_se`, `cost`, `biased_cost`) are milliseconds.
 
+## Switch mode (`--switch`)
+
+Source: `internal/oneshot` ([oneshot.md](oneshot.md)). Records always go to stderr (`--log-dir` is ignored), in this order: `oneshot start`, `oneshot ignored flags` (if any), `privileges`, `oneshot device`, then `oneshot already on target` or `oneshot switch` and the hold, then `oneshot nft table deleted`, and last `oneshot done` or `oneshot failed`.
+
+| Message | Level | Keys |
+|---|---|---|
+| `oneshot start` | info | `version`, `device`, `target` (`--switch` as given: an endpoint, name or index), `peer` (only with `--peer`), `switch_hold`, `endpoints` (empty: none), `nft_table`, `kick` |
+| `oneshot ignored flags` | info | `flags` (the daemon flags given but not read, `--name` comma-joined) |
+| `privileges` | info | as in the startup report |
+| `oneshot device` | info | `device`, `type`, `peer`, `peers`, `listen_port`, `endpoint`, `keepalive`, `last_handshake` |
+| `oneshot already on target` | info | `endpoint`, `endpoint_label` (with `--endpoints`) |
+| `oneshot switch` | info | `from`, `from_label`, `to`, `to_label` (the `_label` keys only with `--endpoints`: `#name`, `#index` when unnamed, `unlisted`, or `none`), `keepalive` (the original, restored by every write), `kick`, `table`, `owner`, `replaced_stale`, `listen_port`, `denied`, `nft_ms`, `block_set_gap_ms` (+ `error` if the endpoint write failed; redone during the hold) |
+| `oneshot re-assert` | info | `observed`, `target`, `kick` |
+| `oneshot re-assert failed` | warn | `observed`, `target`, `error` |
+| `oneshot write resumed` | info | `target`, `keepalive`, `attempts` |
+| `oneshot write retry failed` | warn on the first failed retry, then debug | `target`, `keepalive`, `failures`, `error` |
+| `oneshot unlisted endpoint` | warn | `observed`, `target` (once per endpoint; not fought) |
+| `oneshot device read failed` | warn | `error` (first of a series) |
+| `oneshot listen port changed` | info | `old`, `new`, `denied` |
+| `oneshot nft error` | warn | `op` (`apply`, `close`), `reason` (`listen-port`; absent for `close`), `listen_port` (`apply`: the new port), `error`; for `apply`, the first failure of a series (retried on every read, no endpoint write meanwhile) |
+| `oneshot nft table deleted` | info | `table` |
+| `oneshot done` | info | `endpoint`, `keepalive`, `held`, `reasserts`, `drops` (counters of the denied tuples; `drops_error` if unreadable), `rx_bytes` (the peer's, during the switch and hold), `handshake_unchanged`. Drops, rx and the handshake are information only: they do not prove that the server moved |
+| `oneshot failed` | error | `step` (`privileges`, `wgctrl`, `endpoints`, `nft`, `device`, `peer`, `interrupted`, `write`, `verify`), `error`; once the hold started also `observed`, `observed_keepalive` (latest read), `write_pending`, `reasserts` |
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Clean stop (`SIGTERM`/`SIGINT`), `-h`/`-help` or `--version` |
-| 1 | Invalid flags (message `wgsteer: <error>` on stderr) or a startup failure (`startup failed`) |
+| 0 | Clean stop (`SIGTERM`/`SIGINT`), `-h`/`-help` or `--version`. Switch mode: the device read back on the target with its original keepalive at the end of the hold, or already on it |
+| 1 | Invalid flags (message `wgsteer: <error>` on stderr) or a startup failure (`startup failed`). Switch mode: refused or failed (`oneshot failed`) |
 | 3 | Watchdog: the event loop stalled longer than `--watchdog` |

@@ -90,7 +90,7 @@ func Parse(r io.Reader) ([]Endpoint, error) {
 		seen[ap] = lineNo
 		name := strings.TrimSpace(comment)
 		if name != "" {
-			if err := checkName(name); err != nil {
+			if err := CheckName(name); err != nil {
 				return nil, fmt.Errorf("line %d: %w", lineNo, err)
 			}
 			if prev, ok := names[name]; ok {
@@ -106,9 +106,12 @@ func Parse(r io.Reader) ([]Endpoint, error) {
 	return list, nil
 }
 
-// checkName validates a configured name: 1-MaxNameLen bytes of
+// CheckName validates a configured name: 1-MaxNameLen bytes of
 // [A-Za-z0-9._-], not all digits (digit-only names are the unnamed default).
-func checkName(name string) error {
+func CheckName(name string) error {
+	if name == "" {
+		return errors.New("empty endpoint name")
+	}
 	if len(name) > MaxNameLen {
 		return fmt.Errorf("invalid endpoint name %q: longer than %d bytes", name, MaxNameLen)
 	}

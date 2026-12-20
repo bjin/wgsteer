@@ -34,6 +34,7 @@ integration: build
 	go test -c -o .wgdev.test ./internal/wgdev
 	unshare -rn ./.wgdev.test -test.v; s=$$?; rm -f .wgdev.test; exit $$s
 	python3 tests/integration/test_daemon.py -v
+	python3 tests/integration/test_switch.py -v
 
 clean:
 	rm -f $(BINARY) $(BINARY)-arm64 .nftable.test .wgdev.test

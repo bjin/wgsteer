@@ -5,9 +5,9 @@
 | Unit and simulation | every package | none | `make test` (or `go test ./...`) |
 | Probe loopback integration | `internal/probe/integration_test.go` | none (loopback, IPv4 and IPv6) | part of `go test ./...` |
 | Privileged Go tests | `internal/nftable/privileged_test.go`, `internal/wgdev/privileged_test.go`, `internal/probe/bind_linux_test.go` | `CAP_NET_ADMIN` in a user+network namespace | `make integration` (nftable, wgdev) |
-| Namespace suites | `tests/integration/test_topology.py`, `tests/integration/test_daemon.py` | unprivileged user namespace | `python3 tests/integration/<file> -v` |
+| Namespace suites | `tests/integration/test_topology.py`, `tests/integration/test_daemon.py`, `tests/integration/test_switch.py` | unprivileged user namespace | `python3 tests/integration/<file> -v` |
 
-`make integration` builds the binary, downloads every module in `go.mod` (the namespace suite builds wireguard-go with `GOPROXY=off`), runs the nftable and wgdev test binaries under `unshare -rn` (each binary is removed afterwards, the exit status kept), then `python3 tests/integration/test_daemon.py -v`.
+`make integration` builds the binary, downloads every module in `go.mod` (the namespace suite builds wireguard-go with `GOPROXY=off`), runs the nftable and wgdev test binaries under `unshare -rn` (each binary is removed afterwards, the exit status kept), then `python3 tests/integration/test_daemon.py -v` and `python3 tests/integration/test_switch.py -v`.
 
 ## Unit tests (no privileges)
 
@@ -20,6 +20,7 @@
 | `policy` | `TestCalibration` (S1–S10, S4′), `TestTargets` (seeded simulation), and the state machine on a fake clock: accumulator flicker, freshness only at switch time, retry without `Commit`, gated comparison, cooldown for all kinds, adaptive outage K, outage after an all-down recovery (common-mode losses ignored, `outage-unconfirmed` wait keeps state, a genuine outage still switches at the K-th loss), revert tie and backoff, all-down, unlisted start, reload, time-gap reset, single endpoint, decision JSON, blocker reasons |
 | `nftable` | `Desired` (selection, none, aliases, both families), `Ruleset.Equal`, userdata round trip, error classification, read-failure threshold on a fake netlink socket |
 | `status` | JSON with infinite costs, one text row per record |
+| `oneshot` | Switch mode (`--switch`): flags on the daemon's flag set (only `--device` required, endpoint syntax, names and 0-based indexes only with `--endpoints`, `--dry-run` rejected, ignored daemon flags listed); resolution by name and index with labels, unknown name or index failing before the lock; with a fake device and nft on a fake clock: block before set, abort and lock refusal leave the device untouched, already on the target, peer choice and `--peer`, `--endpoints` denied, roam-back re-asserted, a failed write redone with the original keepalive, an unlisted endpoint not fought and failing, a changed keepalive failing, listen-port rebuild (while it fails, and on the read that commits it, no write even with the device roamed back; never committed: failure at twice the hold), release exactly at the end of the hold, giving up at twice the hold, interrupts before the switch, during the hold and with a pending write |
 | `daemon` | Flag parsing and validation; startup privilege check (effective-capability rendering, `CAP_NET_ADMIN` required); with fake device, nft and probe: switch blocks then sets, abort keeps state and retries, re-assert once per tick, aliases denied only after switching away, startup on an unlisted endpoint (all listed denied; the startup switch keeps the start endpoint allowed, learns it as the new selection's alias, and denies it when switching away from that selection), listen-port rebuild, fwmark reaches the probe, detach, dry-run never writes, reload removing the selection, snapshot completeness, foreign peer rejected; watchdog fires on a stall and not on a slow-but-alive loop |
 
 The simulation runs hours of simulated time in seconds; `go test -short ./internal/policy/...` runs a quarter of the seeds. The loss 5% → 50% subtest skips by design with its measured values ([scoring.md](scoring.md#the-unmet-50-loss-tail)). Results: [scoring.md](scoring.md#behavioral-targets-testtargets). `TestSimParams` runs the same scenarios with the parameters in `WGSTEER_SIM_PARAMS` and only prints measurements; it skips without the variable and is driven by `tools/tune.py sim` ([scoring.md](scoring.md#tuning-on-recorded-data)).
@@ -136,6 +137,7 @@ With 4 endpoints each one gets a sample every 0.4 s. History 50 and half-life 15
 make build
 python3 tests/integration/test_topology.py -v
 python3 tests/integration/test_daemon.py -v
+python3 tests/integration/test_switch.py -v
 ```
 
 `test_topology.py` proves the harness without the daemon: per-path pings, netem on one path only, jitter and spike tables, blackhole and loss, relay2 alias rewrite, IPv6 path, fwmark variant, wg0 recreation, parsing an owner-flag table, the process wrapper, the userspace variant, and the **negative control**: under load, a plain `wg set` to another relay is undone by roaming (the problem the deny-list solves).
@@ -175,6 +177,25 @@ Every test builds a fresh topology and runs its own daemon(s). All paths carry a
 
 - Eligibility waits allow two WireGuard handshake retries (`REKEY_TIMEOUT`, about 5.3 s each): if the probe's first handshake is lost on a lossy path, its slots stay invalid until the next retry.
 - A persistent-keepalive change from one non-zero interval to another only takes effect at wg0's next packet (the armed timer keeps the old interval); enabling it from 0 sends a keepalive at once. `Topology.wg_set_keepalive` therefore goes through 0. Otherwise wg0 stays silent until its passive keepalive (10 s after the last data it received) or the old interval, and under upstream loss the server can hit its 15 s new-handshake deadline (`KEEPALIVE_TIMEOUT` + `REKEY_TIMEOUT` after its last data) and re-handshake on its own.
+
+### Switch-mode scenarios (`test_switch.py`)
+
+The one-shot ([oneshot.md](oneshot.md)) in the same topology, with the same base delays and `DAEMON_PRIVILEGES`, at the default 3 s `--switch-hold` unless stated.
+
+| Test | Asserts |
+|---|---|
+| `test_switch_under_load` | iperf3 (TCP, both directions) while the one-shot, given the daemon's whole command line plus `--switch`, moves wg0 from relay1 to relay2: the probe flags are logged as ignored; while it holds, an owned table denies every listed endpoint but relay2 at wg0's port and wg0 stays on relay2 (a roam-back only right after the switch, then re-asserted); afterwards exit 0, the table is gone, `oneshot done` shows relay2 with the original keepalive, late packets hit relay1's rule, the handshake never changed, the server follows, no 1 s iperf3 interval at 0 bit/s |
+| `test_switch_ipv6_and_back` | relay1 → relay3 (IPv6 written expanded and upper case, normalized) → relay1: one `ip` rule, then one `ip6` rule during each hold; each time wg0 on the target with its keepalive, traffic, the server following |
+| `test_roam_back_reasserted` | wg0 put back on relay1 right after the switch: re-asserted at the next read, exit 0 on relay2 |
+| `test_switch_by_name_or_index` | Through a named `--endpoints` list: `#relay2` by name, `2` by 0-based index (relay3, IPv6), `#3` (unnamed direct); labels of both ends in the switch record; an unknown name fails at step `endpoints` before the lock; a name without `--endpoints` is a flag error |
+| `test_already_on_target` | `--switch` to the current endpoint: exit 0, nothing written, no table left |
+| `test_unlisted_endpoint_not_fought` | wg0 moved to an endpoint the one-shot does not know during the hold: left alone, exit 1 (`verify`) at the end of the hold |
+| `test_refused_while_daemon_runs` | A running daemon owns the table: exit 1 at step `nft` before reading the device; the daemon, its table and wg0 untouched |
+| `test_daemon_refused_during_switch` | A daemon started during the hold fails at step `nft`; the one-shot completes |
+| `test_peer_selection` | A second peer on wg0: without `--peer` exit 1 (`peer`), nothing touched; with `--peer` only that peer switches |
+| `test_interrupt_during_hold` | `SIGINT` during a long hold: exit 1 (`interrupted`), table gone, wg0 on the target with its keepalive |
+
+`KernelSwitchTest` runs all 10; `UserspaceSwitchTest` reruns `test_switch_ipv6_and_back` and `test_roam_back_reasserted` with wireguard-go as wg0.
 
 ### Host requirements
 

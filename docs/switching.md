@@ -1,6 +1,6 @@
 # Switching: nft deny-list and the switch procedure
 
-Code: `internal/nftable` (table, rules, error classification), `internal/wgdev` (endpoint set and kick), `internal/daemon/switch.go` and `reconcile.go`.
+Code: `internal/nftable` (table, rules, error classification), `internal/wgdev` (endpoint set and kick), `internal/daemon/switch.go` and `reconcile.go`. Switch mode (`--switch`) uses the same table, rules and switch order for a single switch without the daemon: [oneshot.md](oneshot.md).
 
 ## Why a deny-list
 

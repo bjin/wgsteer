@@ -122,20 +122,35 @@ func (c *Config) attrs() []any {
 // prints Version and exits.
 var ErrVersion = errors.New("version requested")
 
-// ParseFlags parses the command line into a validated Config. Defaults for
-// the scoring constants come from defaults, so the policy package stays the
-// single source of truth for them.
-func ParseFlags(args []string, defaults Config, output io.Writer) (Config, error) {
-	c := defaults
-	fs := flag.NewFlagSet("wgsteer", flag.ContinueOnError)
+// DefaultNftTable is the --nft-table default for device.
+func DefaultNftTable(device string) string {
+	return "wgsteer_" + device
+}
+
+// Flags is the daemon's command line: every daemon flag registered on Set.
+// Config validates it after Set.Parse. Other modes of the binary register
+// their own flags on Set and read the daemon's by name.
+type Flags struct {
+	Set *flag.FlagSet
+
+	c                           Config
+	probeAddr, target, logLevel string
+	version                     bool
+}
+
+// NewFlags registers every daemon flag. Defaults for the scoring constants
+// come from defaults, so the policy package stays the single source of
+// truth for them.
+func NewFlags(defaults Config, output io.Writer) *Flags {
+	f := &Flags{Set: flag.NewFlagSet("wgsteer", flag.ContinueOnError), c: defaults}
+	fs, c := f.Set, &f.c
 	fs.SetOutput(output)
-	var probeAddr, target, logLevel string
 
 	fs.StringVar(&c.Device, "device", c.Device, "live WireGuard device (required)")
 	fs.StringVar(&c.ProbeConfig, "probe-config", c.ProbeConfig, "probe identity in xplatform UAPI set format (required)")
 	fs.StringVar(&c.Endpoints, "endpoints", c.Endpoints, "candidate endpoint list, one ip:port per line, earlier preferred (required)")
-	fs.StringVar(&probeAddr, "probe-addr", "", "probe tunnel address, source of the probe ICMP (required)")
-	fs.StringVar(&target, "target", "", "server tunnel address, destination of the probe ICMP (required)")
+	fs.StringVar(&f.probeAddr, "probe-addr", "", "probe tunnel address, source of the probe ICMP (required)")
+	fs.StringVar(&f.target, "target", "", "server tunnel address, destination of the probe ICMP (required)")
 
 	fs.DurationVar(&c.ProbeInterval, "probe-interval", c.ProbeInterval, "probe slot length; endpoints are probed round-robin, one per slot")
 	fs.DurationVar(&c.ProbeTimeout, "probe-timeout", c.ProbeTimeout, "maximum RTT counted as a reply (< probe-interval)")
@@ -158,19 +173,36 @@ func ParseFlags(args []string, defaults Config, output io.Writer) (Config, error
 	fs.BoolVar(&c.Kick, "kick", c.Kick, "force an immediate keepalive after a switch")
 	fs.StringVar(&c.NftTable, "nft-table", "", "daemon-owned inet table (default wgsteer_<device>)")
 	fs.BoolVar(&c.DryRun, "dry-run", c.DryRun, "probe, score and log decisions; never touch the device or nftables")
-	fs.StringVar(&logLevel, "log-level", c.LogLevel.String(), "log level: debug, info, warn, error")
+	fs.StringVar(&f.logLevel, "log-level", c.LogLevel.String(), "log level: debug, info, warn, error")
 	fs.StringVar(&c.LogDir, "log-dir", c.LogDir, "write the log to hourly gzip files wgsteer-YYYY-MM-DDTHH.log.gz (UTC) in this directory instead of stderr")
 	fs.DurationVar(&c.LogMaxAge, "log-max-age", c.LogMaxAge, "with --log-dir, delete files of hours that ended longer ago than this (at least 1h)")
 	fs.DurationVar(&c.SummaryInterval, "summary-interval", c.SummaryInterval, "periodic per-endpoint summary (0 disables)")
 	fs.DurationVar(&c.Watchdog, "watchdog", c.Watchdog, "exit if the event loop stalls this long")
-	showVersion := fs.Bool("version", false, "print the version and exit")
+	fs.BoolVar(&f.version, "version", false, "print the version and exit")
+	return f
+}
 
-	if err := fs.Parse(args); err != nil {
+// ParseFlags parses the command line into a validated Config (NewFlags,
+// then Config).
+func ParseFlags(args []string, defaults Config, output io.Writer) (Config, error) {
+	f := NewFlags(defaults, output)
+	if err := f.Set.Parse(args); err != nil {
 		return Config{}, err
 	}
-	if *showVersion {
+	return f.Config()
+}
+
+// Version reports whether --version was given.
+func (f *Flags) Version() bool { return f.version }
+
+// Config returns the validated configuration after Set.Parse, or ErrVersion
+// when --version was given.
+func (f *Flags) Config() (Config, error) {
+	if f.version {
 		return Config{}, ErrVersion
 	}
+	fs, c := f.Set, f.c
+	probeAddr, target, logLevel := f.probeAddr, f.target, f.logLevel
 	if fs.NArg() > 0 {
 		return Config{}, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
@@ -198,7 +230,7 @@ func ParseFlags(args []string, defaults Config, output io.Writer) (Config, error
 		return Config{}, fmt.Errorf("--log-level: %w", err)
 	}
 	if c.NftTable == "" {
-		c.NftTable = "wgsteer_" + c.Device
+		c.NftTable = DefaultNftTable(c.Device)
 	}
 	if err := c.validate(); err != nil {
 		return Config{}, err

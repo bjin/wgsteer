@@ -47,10 +47,10 @@ type verification struct {
 // target is not on the device is reported as not verified.
 const verifyTicks = 3
 
-// drainDelay separates the nft commit from the endpoint write of a switch:
+// DrainDelay separates the nft commit from the endpoint write of a switch:
 // time for old-path packets already accepted (queued in kernel WireGuard's
 // asynchronous receive path) to be processed before the endpoint changes.
-const drainDelay = time.Millisecond
+const DrainDelay = time.Millisecond
 
 // postSwitchCheck is when an extra reconcile runs after a switch, so a
 // device roamed back by late old-path packets is re-asserted at once
@@ -177,8 +177,8 @@ func Run(cfg Config, logging *Logging) error {
 
 	d := newDaemon(cfg, logging, bootClock{}, time.Now, hb, deps{})
 	d.reportHeader()
-	if err := d.reportPrivileges(); err != nil {
-		return err
+	if err := ReportPrivileges(d.log); err != nil {
+		return d.fail("privileges", err)
 	}
 	if err := d.loadInputs(); err != nil {
 		return err
@@ -284,7 +284,7 @@ func (d *daemon) waitDevice(sigs <-chan os.Signal) (dev *wgdev.Device, peer wgde
 		d.hb.Beat(time.Now())
 		dev, getErr := d.dev.Get(d.cfg.Device)
 		if getErr != nil && !errors.Is(getErr, wgdev.ErrNotFound) {
-			return nil, peer, false, d.fail("device", privilegeHint(getErr))
+			return nil, peer, false, d.fail("device", PrivilegeHint(getErr))
 		}
 		peer, wait, verr := d.inspect(dev, getErr)
 		if verr != nil {
@@ -365,12 +365,12 @@ func (d *daemon) setup(dev *wgdev.Device, peer wgdev.Peer) error {
 			if errors.Is(err, nftable.ErrOwnedElsewhere) {
 				err = fmt.Errorf("%w: another instance manages %s", err, d.cfg.Device)
 			}
-			return d.fail("nft", privilegeHint(err))
+			return d.fail("nft", PrivilegeHint(err))
 		}
 		d.nft = nft
 		d.desired = d.rules()
 		if _, err := nft.Apply(d.desired); err != nil {
-			return d.fail("nft", privilegeHint(err))
+			return d.fail("nft", PrivilegeHint(err))
 		}
 		info := nft.Info()
 		d.log.Info("nft table", "table", info.Name, "chain", info.Chain, "owner_flag", info.OwnerFlag,

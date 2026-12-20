@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -83,24 +84,22 @@ func checkCaps(set uint64) error {
 		"OpenWrt procd capabilities via ujail, or setcap cap_net_admin=ep on the binary)")
 }
 
-// reportPrivileges logs who the daemon runs as and fails fast without
-// CAP_NET_ADMIN, instead of a bare "operation not permitted" later.
-func (d *daemon) reportPrivileges() error {
+// ReportPrivileges logs who the process runs as ("privileges") and fails
+// fast without CAP_NET_ADMIN, instead of a bare "operation not permitted"
+// later.
+func ReportPrivileges(log *slog.Logger) error {
 	set, err := effectiveCaps()
 	if err != nil {
-		return d.fail("privileges", err)
+		return err
 	}
-	d.log.Info("privileges", "uid", os.Getuid(), "euid", os.Geteuid(), "gid", os.Getgid(),
+	log.Info("privileges", "uid", os.Getuid(), "euid", os.Geteuid(), "gid", os.Getgid(),
 		"capabilities", formatCaps(set, lastCap()))
-	if err := checkCaps(set); err != nil {
-		return d.fail("privileges", err)
-	}
-	return nil
+	return checkCaps(set)
 }
 
-// privilegeHint explains permission errors that remain with CAP_NET_ADMIN
+// PrivilegeHint explains permission errors that remain with CAP_NET_ADMIN
 // effective.
-func privilegeHint(err error) error {
+func PrivilegeHint(err error) error {
 	switch {
 	case errors.Is(err, syscall.EPERM):
 		return fmt.Errorf("%w (CAP_NET_ADMIN is effective but not honoured: it must be held in the "+

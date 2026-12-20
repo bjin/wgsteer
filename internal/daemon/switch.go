@@ -63,9 +63,9 @@ func (d *daemon) execute(dec policy.Decision, now time.Time) {
 	}
 	// Old-path packets accepted before the commit may still sit in kernel
 	// WireGuard's receive queue (decryption is asynchronous); give them
-	// drainDelay to be processed, so they cannot roam the device back after
+	// DrainDelay to be processed, so they cannot roam the device back after
 	// the endpoint is set. postSwitchCheck catches what still slips through.
-	time.Sleep(drainDelay)
+	time.Sleep(DrainDelay)
 	keepalive, setErr := d.writeEndpoint(dec.To)
 	t2 := time.Now()
 

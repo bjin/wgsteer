@@ -32,7 +32,7 @@ flowchart LR
 
 | Package | Role |
 |---|---|
-| `cmd/wgsteer` | Flag parsing via `daemon.ParseFlags`, exit codes |
+| `cmd/wgsteer` | Flag parsing via `daemon.NewFlags`, dispatch of `--switch` to `internal/oneshot`, exit codes |
 | `cmd/wgsteer-replay` | Replays recorded probe samples through `internal/policy` with any flags, endpoint subset and synthetic faults; the engine behind `tools/tune.py` ([scoring.md](scoring.md#tuning-on-recorded-data)) |
 | `internal/endpoints` | Endpoint list parsing (with `# name` comments) and normalization (`netip.AddrPort`, unmapped, no zones); display names and labels |
 | `internal/probecfg` | Probe identity (xplatform UAPI `set` format), validation, the creating `IpcSet` text |
@@ -44,6 +44,7 @@ flowchart LR
 | `internal/status` | Immutable, JSON-tagged status snapshot and its text rendering |
 | `internal/logfile` | `--log-dir` writer: hourly gzip files (a new `_N` file per restart, never appending), sync flush after 10 s, retention, per-file `config` header hook |
 | `internal/daemon` | Event loop, lifecycle, reconcile, switch procedure, logging, watchdog |
+| `internal/oneshot` | Switch mode (`--switch`): one switch behind a temporary owner table, then exit ([oneshot.md](oneshot.md)); none of the daemon's state |
 
 ## Single event loop
 
@@ -115,7 +116,7 @@ Dry-run still needs `CAP_NET_ADMIN`: wgctrl reads use netlink.
 
 ## Privileges
 
-wgsteer needs exactly one capability, `CAP_NET_ADMIN`, and runs fine as a non-root user that holds it. Measured with the real binary in the namespace topology: with only `CAP_NET_ADMIN` (effective, permitted, bounding and ambient sets, `no_new_privs`, noroot securebits) startup, the owner-flag table, the fwmark copy, switches with the kick, re-asserts, signals and the clean stop all work; with no capabilities, `CAP_NET_RAW`, or `CAP_NET_BIND_SERVICE` + `CAP_DAC_OVERRIDE` instead, startup fails. The namespace suite runs every daemon this way (`DAEMON_PRIVILEGES` in `tests/integration/topology.py`), so a change that needs more fails there.
+wgsteer needs exactly one capability, `CAP_NET_ADMIN`, and runs fine as a non-root user that holds it; switch mode (`--switch`) too. Measured with the real binary in the namespace topology: with only `CAP_NET_ADMIN` (effective, permitted, bounding and ambient sets, `no_new_privs`, noroot securebits) startup, the owner-flag table, the fwmark copy, switches with the kick, re-asserts, signals and the clean stop all work; with no capabilities, `CAP_NET_RAW`, or `CAP_NET_BIND_SERVICE` + `CAP_DAC_OVERRIDE` instead, startup fails. The namespace suite runs every daemon this way (`DAEMON_PRIVILEGES` in `tests/integration/topology.py`), so a change that needs more fails there.
 
 | Operation | Kernel check |
 |---|---|

@@ -54,6 +54,8 @@ wgsteer \
 
 All tunables and their defaults: `wgsteer -h`. Start with `--dry-run` for a while to see what it would do: it probes, scores and logs `would switch` decisions but never touches the device or nftables.
 
+One-shot switch: `wgsteer --device wg0 --switch 198.51.100.20:51820` (or, with `--endpoints`, `--switch us` / `--switch '#us'` by name, `--switch 1` / `--switch '#1'` by 0-based index among the entries, blank and comment-only lines not counted) points the device's peer at one endpoint once, behind a temporary deny-list against roaming back, and exits (0 when the device reads back on the target, 1 otherwise). It refuses while a daemon manages the device. Flags, procedure and limits: [docs/oneshot.md](docs/oneshot.md).
+
 Endpoint list (`--endpoints`): one literal endpoint per line, `#` comments and blank lines allowed. IPv6 needs brackets; hostnames, zones, link-local, IPv4-mapped, unspecified and multicast addresses, port 0 and duplicates are rejected.
 
 A `#` comment after an endpoint on the same line names it (the comment text without surrounding whitespace). Names are 1-32 bytes of `A-Z a-z 0-9 . _ -`, not all digits, and unique in the list; anything else is an error naming the line. An endpoint without a name (no comment, or an empty one such as `addr #`) is named by its list index. Logs, reasons and the status dump label endpoints `#name` (`#us 203.0.113.10:443`, `#3 203.0.113.1:51820`); names follow the list on `SIGHUP`.
@@ -97,9 +99,9 @@ allowed_ip=192.0.2.1/32
 | `SIGUSR2` | Toggle between the configured log level and debug |
 | `SIGTERM`, `SIGINT` | Clean stop: delete the nft table, close the probe; the device keeps its endpoint |
 
-There is no control API. To inhibit steering or pin an endpoint, stop the service (a clean stop deletes the table, so the device behaves like plain WireGuard), then use `wg set` as needed. While the daemon runs, a manual `wg set` to a listed endpoint is reverted.
+There is no control API. To inhibit steering or pin an endpoint, stop the service (a clean stop deletes the table, so the device behaves like plain WireGuard), then use `wgsteer --switch` or `wg set` as needed. While the daemon runs, a manual `wg set` to a listed endpoint is reverted.
 
-Exit codes: 0 clean stop, 1 invalid flags or startup failure, 3 watchdog (event loop stalled). A restart policy is required: after any unexpected exit the device keeps working unmanaged until the daemon is restarted.
+Exit codes: 0 clean stop, 1 invalid flags or startup failure, 3 watchdog (event loop stalled); `--switch`: 0 switched (or already there), 1 refused or failed. A restart policy is required: after any unexpected exit the device keeps working unmanaged until the daemon is restarted.
 
 ## Logging to files
 
@@ -141,6 +143,7 @@ The probe config holds a private key: make it readable only by root and the serv
 - [docs/scoring.md](docs/scoring.md): estimator, cost model, decision rules, tuned defaults, calibration and simulation results, tuning flags on a recorded dry-run (`tools/tune.py`)
 - [docs/switching.md](docs/switching.md): nft owner table, deny-list, error handling, switch procedure, reconcile, aliases
 - [docs/observability.md](docs/observability.md): log messages, startup report, decision trace, status snapshot, exit codes
+- [docs/oneshot.md](docs/oneshot.md): switch mode (`--switch`), a single switch without the daemon
 - [docs/caveats.md](docs/caveats.md): known limits, upstream wireguard-go bind bug
 - [docs/testing.md](docs/testing.md): unit, integration and namespace test suites
 
