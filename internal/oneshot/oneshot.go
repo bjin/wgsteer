@@ -148,11 +148,11 @@ type runner struct {
 	list       []endpoints.Endpoint // --endpoints, if given
 	target     netip.AddrPort       // the literal --switch, or the entry it refers to
 	peer       wgtypes.Key
-	before     wgdev.Peer       // the peer as read before the switch
-	keepalive  time.Duration    // before.Keepalive: every write restores it
-	deny       []netip.AddrPort // the endpoint left, plus the --endpoints list
-	rules      nftable.Ruleset  // in force
-	last       *wgdev.Peer      // latest successful read
+	before     wgdev.Peer      // the peer as read before the switch
+	keepalive  time.Duration   // before.Keepalive: every write restores it
+	from       netip.AddrPort  // the endpoint left: the only one denied
+	rules      nftable.Ruleset // in force
+	last       *wgdev.Peer     // latest successful read
 	readFailed bool
 	portErr    error // the rules for the device's listen port are not in force
 	pending    bool  // the latest endpoint write failed
@@ -228,8 +228,8 @@ func (r *runner) execute() *failure {
 		return &failure{step: "interrupted", err: fmt.Errorf("%v before the switch; device untouched", s)}
 	}
 
-	r.deny = append(endpoints.Addrs(r.list), from)
-	r.rules = nftable.Desired(r.deny, r.target, nil, uint16(dev.ListenPort))
+	r.from = from
+	r.rules = r.desired(uint16(dev.ListenPort))
 	t0 := r.now()
 	if _, err := r.fw.Apply(r.rules); err != nil {
 		return &failure{step: "nft", err: fmt.Errorf("deny-list not committed, device untouched: %w", err)}
@@ -295,6 +295,13 @@ func (r *runner) labelled(kv ...any) []any {
 	return out
 }
 
+// desired is the deny-list on port: the endpoint being left and nothing
+// else; --endpoints only resolves and labels. A peer that had no endpoint
+// leaves it empty.
+func (r *runner) desired(port uint16) nftable.Ruleset {
+	return nftable.Desired([]netip.AddrPort{r.from}, r.target, nil, port)
+}
+
 func (r *runner) pickPeer(dev *wgdev.Device) (wgdev.Peer, error) {
 	if r.cfg.hasPeer {
 		if p, ok := dev.Peer(r.cfg.peer); ok {
@@ -314,17 +321,18 @@ func (r *runner) pickPeer(dev *wgdev.Device) (wgdev.Peer, error) {
 // hold keeps the deny-list in force for --switch-hold and reads the device
 // every pollInterval, like the daemon's reconcile: a failed write is redone
 // with the original keepalive (its result is judged on a later read); a
-// device back on a denied endpoint (late old-path packets) or on none is
-// re-asserted; an unlisted endpoint is left alone (it may be an alias of
-// the target or of the endpoint left, which cannot be told apart locally).
+// device back on the endpoint left (late old-path packets) or on none is
+// re-asserted; any other endpoint, listed in --endpoints or not, is left
+// alone (an alias of the target or of the endpoint left, or an external
+// change, which cannot be told apart locally).
 //
 // Success is the first read at or after the end of the hold that shows the
 // target with the original keepalive and no pending write. A read then
-// showing an unlisted endpoint or another keepalive fails at once;
-// re-asserts and write retries go on until twice the hold.
+// showing another endpoint or another keepalive fails at once; re-asserts
+// and write retries go on until twice the hold.
 func (r *runner) hold(start time.Time) *failure {
 	end, limit := start.Add(r.cfg.hold), start.Add(2*r.cfg.hold)
-	var unlisted netip.AddrPort
+	var other netip.AddrPort
 	for {
 		if s := r.wait(pollInterval); s != nil {
 			if r.pending {
@@ -345,13 +353,13 @@ func (r *runner) hold(start time.Time) *failure {
 				return nil
 			case ep == r.target:
 				return r.fail("verify", fmt.Errorf("keepalive is %v, not the original %v", peer.Keepalive, r.keepalive))
-			case !ep.IsValid() || slices.Contains(r.rules.Denied, ep):
+			case !ep.IsValid() || ep == r.from:
 				r.reassert(ep)
 			case over:
-				return r.fail("verify", fmt.Errorf("device is on unlisted endpoint %v, not the target", ep))
-			case ep != unlisted:
-				unlisted = ep
-				r.log.Warn("oneshot unlisted endpoint", "observed", ep, "target", r.target)
+				return r.fail("verify", fmt.Errorf("device is on %v, neither the target nor the endpoint left", ep))
+			case ep != other:
+				other = ep
+				r.log.Warn("oneshot other endpoint", "observed", ep, "target", r.target)
 			}
 		}
 		if !now.Before(limit) {
@@ -396,7 +404,7 @@ func (r *runner) syncPort(port uint16) bool {
 	if port == r.rules.ListenPort {
 		return true
 	}
-	rs := nftable.Desired(r.deny, r.target, nil, port)
+	rs := r.desired(port)
 	if _, err := r.fw.Apply(rs); err != nil {
 		if r.portErr == nil {
 			r.log.Warn("oneshot nft error", "op", "apply", "reason", "listen-port", "listen_port", port, "error", err)

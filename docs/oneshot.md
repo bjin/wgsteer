@@ -21,7 +21,7 @@ Only `--device` is required. The daemon's flags keep their "(required)" label in
 | `--device` | Required |
 | `--peer` | Public key (base64) of the peer to switch; required when the device has more than one peer (one peer is chosen automatically) |
 | `--switch-hold` | How long the original endpoint stays denied after the switch (default `3s`, about the daemon's switch verification window) |
-| `--endpoints` | Optional: resolves a `--switch` name or index, labels the switch's two ends in the log (`from_label`, `to_label`), and every listed endpoint except the target is denied during the hold too (the daemon's denied set). Parsed like the daemon's list: an invalid line or name fails the run at step `endpoints`, as does a name or index not in it, before the table is taken |
+| `--endpoints` | Optional, a reference only: resolves a `--switch` name or index and labels the switch's two ends in the log (`from_label`, `to_label`). Its endpoints are never denied and get no special treatment during the hold; the deny-list is only the endpoint being left. Parsed like the daemon's list: an invalid line or name fails the run at step `endpoints`, as does a name or index not in it, before the table is taken |
 | `--nft-table` | The table, which is also the lock; default `wgsteer_<device>`. **Must match a running daemon's**, or the daemon is not detected |
 | `--kick` | As in the daemon (default true). With `--kick=false` the server learns the new endpoint only from the device's next packet |
 | `--log-level` | As in the daemon; records always go to stderr |
@@ -46,14 +46,14 @@ sequenceDiagram
   alt O is the target
     S->>NF: delete the table, exit 0
   end
-  S->>NF: deny O (+ listed − target), wait for the ACK
+  S->>NF: deny O only, wait for the ACK
   alt commit failed
     S->>NF: delete the table, exit 1, device untouched
   end
   S->>S: wait 1 ms (DrainDelay)
   S->>WG: set target, kick, restore K
   loop --switch-hold, a read every 100 ms
-    S->>WG: on O / a denied endpoint / none: re-assert (kick, K)
+    S->>WG: on O or none: re-assert (kick, K)
     S->>WG: failed write: redo it whole with K
   end
   S->>WG: read at the end of the hold: target with K?
@@ -62,10 +62,10 @@ sequenceDiagram
 ```
 
 - **Lock.** The table is the daemon's own table (same name, owner flag, one lasting netlink socket). While a daemon owns it, creating it fails and switch mode exits before reading the device. While switch mode owns it, a daemon starting up fails at step `nft` (the same error as a second daemon). Either way the kernel enforces it, and the table disappears when its socket closes, however the process exits. An unowned stale table of that name is replaced, as at daemon startup.
-- **Block, then set**, as in a daemon switch ([switching.md](switching.md#switch-procedure)): one transaction denies the endpoint being left (`udp dport <listen port> ip|ip6 saddr A udp sport p counter drop`), then 1 ms for packets already queued in kernel WireGuard's receive path, then the endpoint write with the kick. A failed commit aborts with the device untouched.
+- **Block, then set**, as in a daemon switch ([switching.md](switching.md#switch-procedure)): one transaction denies the endpoint being left and nothing else (`udp dport <listen port> ip|ip6 saddr A udp sport p counter drop`), then 1 ms for packets already queued in kernel WireGuard's receive path, then the endpoint write with the kick. A failed commit aborts with the device untouched.
 - **Keepalive.** Every write (the switch, re-asserts, retries) restores the keepalive read before the switch, never a temporary 0 or 1 s that a failed kick left behind.
-- **Hold.** The deny-list stays for exactly `--switch-hold`, whatever the traffic does. Every 100 ms the device is read, like the daemon's reconcile: a failed write is redone and judged on a later read; a device back on a denied endpoint (late packets) or on none is re-asserted; an unlisted endpoint is left alone and logged (it may be an alias of the target or of the endpoint left, which cannot be told apart locally). A listen-port change (device recreated) rebuilds the rules for the new port; until that commit succeeds (retried on every read) and on the read that committed it, nothing is written and nothing is judged, so no write precedes the rules (block, then set) and only reads taken under them count.
-- **Result.** The first read at or after the end of the hold decides, with the rules still in force: the target with the original keepalive and no pending write is success. An unlisted endpoint or another keepalive then fails at once; while the device is being re-asserted, a write retried or the rules rebuilt for a new port, reads go on until twice the hold, then fail (step `nft` while the rebuild still fails). The table is deleted before the outcome is logged.
+- **Hold.** The deny-list stays for exactly `--switch-hold`, whatever the traffic does. Every 100 ms the device is read, like the daemon's reconcile: a failed write is redone and judged on a later read; a device back on the endpoint left (late packets) or on none is re-asserted; any other endpoint, listed in `--endpoints` or not, is left alone and logged (an alias of the target or of the endpoint left, or an external change, which cannot be told apart locally). A listen-port change (device recreated) rebuilds the rules for the new port; until that commit succeeds (retried on every read) and on the read that committed it, nothing is written and nothing is judged, so no write precedes the rules (block, then set) and only reads taken under them count.
+- **Result.** The first read at or after the end of the hold decides, with the rules still in force: the target with the original keepalive and no pending write is success. Another endpoint or another keepalive then fails at once; while the device is being re-asserted, a write retried or the rules rebuilt for a new port, reads go on until twice the hold, then fail (step `nft` while the rebuild still fails). The table is deleted before the outcome is logged.
 - **Signals.** `SIGINT`, `SIGTERM` and `SIGHUP` are handled between steps, never inside an endpoint write. Before the switch: exit 1, device untouched. During the hold: a pending write is redone once, then the table is deleted early and the run exits 1.
 
 ## Exit codes
@@ -82,7 +82,8 @@ The result describes the device only. Drop counters count unauthenticated packet
 - **Exit 0 says nothing about the path.** A dead target still exits 0: the device is on it with its keepalive.
 - **A lost kick is not detected.** If the server never got a packet through the target and sends through the old endpoint after the table is deleted, the device roams back. No daemon re-asserts it afterwards. A hold at least as long as the peer's persistent keepalive makes the device send at least once more through the target while the old path is still denied.
 - **Not sticky.** wg-quick or netifd re-applying a configuration undoes it, as does a server that never moved.
-- **An unlisted endpoint at the end of the hold exits 1**, even when it is the target's legitimate alias (a relay replying from another address).
+- **Any endpoint but the target at the end of the hold exits 1**, even the target's legitimate alias (a relay replying from another address).
+- **Only the endpoint left is denied.** Late packets from a path used before it (an earlier switch moments ago) can still move the device during the hold; that shows as another endpoint and fails the run.
 - **The lock goes by table name.** A daemon with a custom `--nft-table` is detected only with the same `--nft-table`. A daemon in `--dry-run` has no table, and one still waiting for its device has not created it yet; neither is detected (a dry-run daemon only observes; its recorded data then shows the external change).
 - **A daemon starting during the hold exits 1** at step `nft`; its restart policy brings it back.
 - **SIGKILL during the endpoint write** can leave the kick's temporary keepalive (0 or 1 s); nothing redoes the write afterwards.

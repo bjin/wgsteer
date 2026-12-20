@@ -240,17 +240,29 @@ func TestSwitchBlocksSetsHoldsThenReleases(t *testing.T) {
 	}
 }
 
-func TestEndpointsListIsDeniedToo(t *testing.T) {
+// --endpoints only resolves and labels: the deny-list is the endpoint left
+// alone, also after a listen-port rebuild, and a listed endpoint is no more
+// special during the hold than any other.
+func TestEndpointsListIsOnlyAReference(t *testing.T) {
 	h := newHarness()
-	h.cfg.endpoints = filepath.Join(t.TempDir(), "endpoints")
-	if err := os.WriteFile(h.cfg.endpoints, []byte(r1.String()+"\n"+r2.String()+"\n"+r3.String()+"\n"), 0o644); err != nil {
-		t.Fatal(err)
+	h.cfg.endpoints = writeList(t, r1.String(), r2.String(), r3.String())
+	h.tick = func(h *harness) {
+		h.dev.dev.ListenPort = 40000
+		if h.elapsed() < 2*pollInterval {
+			h.dev.peer(server).Endpoint = r3
+		}
 	}
-	if err := h.run(); err != nil {
-		t.Fatal(err)
+	wantFailure(t, h.run(), "verify", "device is on "+r3.String()+", neither the target nor the endpoint left")
+	if len(h.nft.applies) != 2 {
+		t.Fatalf("applies = %+v, want the switch and one rebuild", h.nft.applies)
 	}
-	if want := []netip.AddrPort{r1, r3}; !slices.Equal(h.nft.applies[0].Denied, want) {
-		t.Fatalf("denied = %v, want %v", h.nft.applies[0].Denied, want)
+	for _, rs := range h.nft.applies {
+		if want := []netip.AddrPort{r1}; !slices.Equal(rs.Denied, want) {
+			t.Fatalf("denied = %v, want %v", rs.Denied, want)
+		}
+	}
+	if h.sets() != 1 {
+		t.Fatalf("a listed endpoint was fought: %v", h.events)
 	}
 }
 
@@ -410,16 +422,16 @@ func TestGivesUpAtTwiceTheHold(t *testing.T) {
 	}
 }
 
-func TestUnlistedEndpointIsNotFoughtAndFails(t *testing.T) {
+func TestOtherEndpointIsNotFoughtAndFails(t *testing.T) {
 	h := newHarness()
 	h.tick = func(h *harness) {
 		if h.elapsed() < 2*pollInterval {
 			h.dev.peer(server).Endpoint = alias
 		}
 	}
-	wantFailure(t, h.run(), "verify", "unlisted endpoint "+alias.String())
-	if h.sets() != 1 {
-		t.Fatalf("unlisted endpoint fought: %v", h.events)
+	wantFailure(t, h.run(), "verify", "device is on "+alias.String()+", neither the target nor the endpoint left")
+	if h.sets() != 1 || !h.logged("oneshot other endpoint") {
+		t.Fatalf("other endpoint fought or not logged: %v\n%s", h.events, h.log.String())
 	}
 	if got, want := h.elapsed(), time.Millisecond+hold; got != want {
 		t.Fatalf("failed after %v, want %v", got, want)

@@ -199,7 +199,7 @@ Source: `internal/oneshot` ([oneshot.md](oneshot.md)). Records always go to stde
 | `oneshot re-assert failed` | warn | `observed`, `target`, `error` |
 | `oneshot write resumed` | info | `target`, `keepalive`, `attempts` |
 | `oneshot write retry failed` | warn on the first failed retry, then debug | `target`, `keepalive`, `failures`, `error` |
-| `oneshot unlisted endpoint` | warn | `observed`, `target` (once per endpoint; not fought) |
+| `oneshot other endpoint` | warn | `observed`, `target` (neither the target nor the endpoint left, listed in `--endpoints` or not; once per endpoint; not fought) |
 | `oneshot device read failed` | warn | `error` (first of a series) |
 | `oneshot listen port changed` | info | `old`, `new`, `denied` |
 | `oneshot nft error` | warn | `op` (`apply`, `close`), `reason` (`listen-port`; absent for `close`), `listen_port` (`apply`: the new port), `error`; for `apply`, the first failure of a series (retried on every read, no endpoint write meanwhile) |

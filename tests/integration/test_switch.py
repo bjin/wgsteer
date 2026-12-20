@@ -137,8 +137,8 @@ class KernelSwitchTest(Scenarios, SwitchTestBase):
     def test_switch_under_load(self):
         """
         iperf3 (TCP, both directions) via wg0 while the one-shot moves wg0 from relay1 to relay2, run
-        with the daemon's whole command line plus --switch. While it holds: an owned table denies every
-        listed endpoint but relay2 at wg0's port, and wg0 stays on relay2 (late old-path packets may
+        with the daemon's whole command line plus --switch. While it holds: an owned table denies only
+        relay1 at wg0's port (--endpoints is a reference only), and wg0 stays on relay2 (late old-path packets may
         roam it back only right after the switch, and are then re-asserted). Afterwards: exit 0, the
         table is gone, the handshake never changed, late packets hit relay1's rule, the server follows,
         wg0 stays on relay2, and no 1 s iperf3 interval stalls.
@@ -164,14 +164,14 @@ class KernelSwitchTest(Scenarios, SwitchTestBase):
         self.assertEqual(d.record("privileges")["capabilities"], "cap_net_admin")
         sw = d.record("oneshot switch")
         self.assertEqual((sw["from"], sw["to"], sw["listen_port"]), (R1, R2, str(port)), sw)
-        self.assertEqual(denied(sw), {R1, R3, DIRECT})
+        self.assertEqual(denied(sw), {R1})
         gone, done = self.assert_released(d)
         held = [s for s in samples if sw["t"] < s[0] and s[1] < gone["t"]]
         self.assertGreater(len(held), 10, "too few samples during the hold")
         for t_a, _, ep, tab in held:
             self.assertIsNotNone(tab, f"no table at {t_a:.3f}")
             self.assertTrue(tab.owned)
-            self.assertEqual((tab.denied_endpoints(), tab.dports()), ({R1, R3, DIRECT}, {port}))
+            self.assertEqual((tab.denied_endpoints(), tab.dports()), ({R1}, {port}))
             if ep != R2:
                 self.assertLessEqual(t_a - sw["t"], ROAM_BACK_S, f"wg0 on {ep} at {t_a:.3f}")
                 self.assertTrue(d.records("oneshot re-assert", where=lambda r, ep=ep: r["observed"] == ep), ep)
@@ -193,8 +193,9 @@ class KernelSwitchTest(Scenarios, SwitchTestBase):
 
     def test_switch_by_name_or_index(self):
         """--switch resolved through --endpoints (relay1..relay3 named, direct unnamed): `#relay2` by name,
-        `2` by 0-based index (relay3, IPv6), `#3` (direct's label); the switch record labels both ends.
-        An unknown name fails at step endpoints before the lock; a name without --endpoints is a flag error."""
+        `2` by 0-based index (relay3, IPv6), `#3` (direct's label); the switch record labels both ends and
+        only the endpoint left is denied. An unknown name fails at step endpoints before the lock; a name
+        without --endpoints is a flag error."""
         t = self.topo
         self.write_endpoints([f"{PATHS[n].endpoint} # {n}" for n in ("relay1", "relay2", "relay3")] + [DIRECT])
         eps = f"--endpoints={t.endpoints_file}"
@@ -208,7 +209,7 @@ class KernelSwitchTest(Scenarios, SwitchTestBase):
             self.assertEqual(
                 (sw["to"], sw["to_label"], sw["from"], sw["from_label"]), (target, label, left, left_label), sw
             )
-            self.assertEqual(denied(sw), {R1, R2, R3, DIRECT} - {target})
+            self.assertEqual(denied(sw), {left})
             self.assertEqual(self.assert_released(d)[1]["endpoint"], target)
             self.assertEqual(t.wg0_endpoint(), target)
         self.assert_traffic(settle=10)
@@ -233,18 +234,19 @@ class KernelSwitchTest(Scenarios, SwitchTestBase):
         after = t.wg0_peer()
         self.assertEqual((after.endpoint, after.keepalive), (before.endpoint, before.keepalive))
 
-    def test_unlisted_endpoint_not_fought(self):
-        """wg0 moved to direct during the hold: without --endpoints that is an unlisted endpoint, left
-        alone (it may be an alias), so the run fails at the end of the hold (exit 1) and wg0 stays there."""
+    def test_other_endpoint_not_fought(self):
+        """wg0 moved to direct during the hold: neither the target nor the endpoint left, so left alone even
+        though --endpoints lists it (it may be an alias); the run fails at the end of the hold (exit 1) and
+        wg0 stays there."""
         t = self.topo
-        d = self.oneshot(R2)
+        d = self.oneshot(R2, f"--endpoints={t.endpoints_file}")
         d.wait("oneshot switch", 5)
         t.wg_set_endpoint(PATHS["direct"])
         self.assertEqual(d.proc.wait(RUN_LIMIT), 1, d.proc.output())
-        self.assertEqual(d.record("oneshot unlisted endpoint")["observed"], DIRECT)
+        self.assertEqual(d.record("oneshot other endpoint")["observed"], DIRECT)
         _, fail = self.assert_released(d)
         self.assertEqual((fail["msg"], fail["step"], fail["observed"]), ("oneshot failed", "verify", DIRECT), fail)
-        self.assertIn("unlisted endpoint", fail["error"])
+        self.assertIn("neither the target nor the endpoint left", fail["error"])
         self.assertEqual(d.records("oneshot re-assert"), [])
         self.assertEqual(t.wg0_endpoint(), DIRECT)
 

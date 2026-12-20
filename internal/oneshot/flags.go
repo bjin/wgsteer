@@ -82,7 +82,7 @@ type config struct {
 	peer      wgtypes.Key
 	hasPeer   bool
 	hold      time.Duration
-	endpoints string // optional --endpoints file: listed endpoints other than the target are denied too
+	endpoints string // optional --endpoints file: resolves a --switch name or index and labels endpoints; never denied
 	table     string
 	kick      bool
 	level     slog.Level
